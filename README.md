@@ -4,7 +4,9 @@
 
 **Mark which Codex chats you’ve personally verified.** ThreadOK adds a **Review / OK** badge next to each local chat in the Codex sidebar on macOS.
 
-![Demo: Review and OK badges beside example chat titles](docs/images/sidebar-en.png)
+![Demo: a new chat shows Review, then switches to OK after a click](docs/images/demo-en.gif)
+
+[Static screenshot](docs/images/sidebar-en.png)
 
 ## Why ThreadOK
 
@@ -14,20 +16,19 @@ A new chat shows **Review** as soon as it appears in the sidebar. After checking
 
 ## Install
 
-You need **macOS 13+**, the [ChatGPT desktop app](https://openai.com/chatgpt/desktop/) with Codex, **Node.js 22.13+**, and the **Xcode Command Line Tools**. This is a source install using [Orbit 0.5.4](https://github.com/c0sc0s/CodexOrbit).
+You need **macOS 14+**, ChatGPT desktop with Codex, **Node.js 22.13+**, and the **Xcode Command Line Tools**. ThreadOK has been tested on **Apple Silicon**. [ChatGPT desktop requirements](https://help.openai.com/en/articles/9275200-downloading-the-chatgpt-macos-app)
 
-Run from the repository root. If Orbit 0.5.4 is already configured, start at the `npm ci` line.
+On another platform, share this repository with your AI coding assistant to quickly prototype the same review workflow. The integration depends on what your platform’s Codex client supports.
+
+Clone the repository, then run the installer.
 
 ```sh
-npm install --global @c0sc0s/orbit@0.5.4
-orbit install
-npm ci --prefix orbit-plugin
-npm run build --prefix orbit-plugin
-orbit plugin add ./orbit-plugin
-bash scripts/build-orbit-launcher.sh --install
+git clone https://github.com/doublew6/ThreadOK.git
+cd ThreadOK
+bash scripts/install.sh
 ```
 
-If your Orbit installation uses a Node executable outside your shell’s PATH, pass its absolute path as `CODEX_ACCEPTANCE_ORBIT_NODE` when running the launcher build. The build signs the launcher for local use.
+The script reuses an existing Orbit 0.5.4 installation or installs it for your account. It then registers the plugin and builds a launcher signed for local use. If Node is outside your PATH, set `CODEX_ACCEPTANCE_ORBIT_NODE` to the executable’s absolute path when running the installer. [Orbit 0.5.4](https://github.com/c0sc0s/CodexOrbit)
 
 ### Open and verify
 
@@ -37,19 +38,19 @@ If your Orbit installation uses a Node executable outside your shell’s PATH, p
 
 ![Demo: language and color settings](docs/images/settings-en.png)
 
-If the badges are missing, check `orbit status` and open ChatGPT from **ThreadOK Launcher**. For a new chat, the badge becomes clickable once Codex has saved the conversation. If a rename returns **Retry**, wait for the title to finish saving and try again.
+If the badges are missing, open ChatGPT from **ThreadOK Launcher** and check Orbit with `npm exec --yes --package=@c0sc0s/orbit@0.5.4 -- orbit status`. For a new chat, the badge becomes clickable once Codex has saved the conversation. If a rename returns **Retry**, wait for the title to finish saving and try again.
 
 ### Install with a coding agent
 
 Open the cloned repository in your agent and paste:
 
-> Install ThreadOK from this checkout using the Install section. Check the macOS, ChatGPT, Node.js, and Xcode Command Line Tools prerequisites. Reuse Orbit 0.5.4 if it’s already installed. Build and register the plugin, install ThreadOK Launcher, and run the plugin tests. Leave any active ChatGPT session open and tell me where to find the launcher.
+> Install ThreadOK from this checkout. Check the prerequisites in the Install section, then run `bash scripts/install.sh`. Leave any active ChatGPT session open and tell me where to find ThreadOK Launcher.
 
 ## How it works
 
 ThreadOK’s badge is attached to a local Codex chat. The plugin reads new-chat ID mappings from Codex’s local settings database and saves the review status as a prefix through the local Codex App Server over standard input/output. The plugin starts no model turns. Codex handles any title synchronization.
 
-The sidebar integration relies on UI details that can change with a desktop update. To remove the badges, run `orbit plugin disable codex-acceptance`. Saved review prefixes stay in the chat titles.
+The sidebar integration relies on UI details that can change with a desktop update. To remove the badges, run `npm exec --yes --package=@c0sc0s/orbit@0.5.4 -- orbit plugin disable codex-acceptance`. Saved review prefixes stay in the chat titles.
 
 ### Local debug port
 

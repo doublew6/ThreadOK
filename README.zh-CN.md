@@ -4,7 +4,9 @@
 
 **Codex 说做完了，你验过了吗？** ThreadOK 在 macOS 的 Codex 侧栏里，给每条本地对话加上一个 **「待验／已验」** 标签。
 
-![演示：示例聊天标题旁的待验和已验标签](docs/images/sidebar-zh.png)
+![演示：新对话显示待验，点击后切换成已验](docs/images/demo-zh.gif)
+
+[静态截图](docs/images/sidebar-zh.png)
 
 ## 为什么做这个
 
@@ -14,20 +16,19 @@
 
 ## 安装
 
-需要 **macOS 13 或更新版本**、带 Codex 的 [ChatGPT 桌面版](https://openai.com/chatgpt/desktop/)、**Node.js 22.13 或更新版本**和 **Xcode Command Line Tools**。使用 [Orbit 0.5.4](https://github.com/c0sc0s/CodexOrbit) 从源码安装。
+需要 **macOS 14 或更新版本**、带 Codex 的 ChatGPT 桌面版、**Node.js 22.13 或更新版本**和 **Xcode Command Line Tools**。ThreadOK 目前实测的是 **Apple Silicon**。 [ChatGPT 桌面版系统要求](https://help.openai.com/en/articles/9275200-downloading-the-chatgpt-macos-app)
 
-在仓库根目录执行以下命令。已经装好 Orbit 0.5.4 的话，从 `npm ci` 那一行开始。
+如果你用的是其他平台，可以把这个仓库发给 AI 编程助手，借它快速做一个同样的验收功能。具体集成方式取决于该平台的 Codex 客户端支持哪些接口。
+
+克隆仓库后，运行安装脚本。
 
 ```sh
-npm install --global @c0sc0s/orbit@0.5.4
-orbit install
-npm ci --prefix orbit-plugin
-npm run build --prefix orbit-plugin
-orbit plugin add ./orbit-plugin
-bash scripts/build-orbit-launcher.sh --install
+git clone https://github.com/doublew6/ThreadOK.git
+cd ThreadOK
+bash scripts/install.sh
 ```
 
-如果 Orbit 用的 Node 不在终端的 PATH 里，构建启动器时通过 `CODEX_ACCEPTANCE_ORBIT_NODE` 传入对应 Node 的绝对路径。启动器会签名供本机使用。
+脚本会复用已有的 Orbit 0.5.4，或为当前用户安装这个版本，然后注册插件、构建启动器并签名供本机使用。如果 Node 不在终端的 PATH 里，运行脚本时通过 `CODEX_ACCEPTANCE_ORBIT_NODE` 传入对应 Node 的绝对路径。 [Orbit 0.5.4](https://github.com/c0sc0s/CodexOrbit)
 
 ### 启动和验证
 
@@ -37,19 +38,19 @@ bash scripts/build-orbit-launcher.sh --install
 
 ![演示：标签语言和颜色设置](docs/images/settings-zh.png)
 
-如果没看到标签，先用 `orbit status` 看连接状态，再从 **ThreadOK Launcher** 打开 ChatGPT。新会话在 Codex 保存后即可点击标签。如果显示「重试」，等标题保存好再点一次。
+如果没看到标签，先从 **ThreadOK Launcher** 打开 ChatGPT，再用 `npm exec --yes --package=@c0sc0s/orbit@0.5.4 -- orbit status` 查看连接状态。新会话在 Codex 保存后即可点击标签。如果显示「重试」，等标题保存好再点一次。
 
 ### 交给 AI 帮你安装
 
 在 AI 编程助手中打开克隆好的仓库，然后发送：
 
-> 请按 README 的「安装」章节在这台 Mac 上安装 ThreadOK。先检查 macOS、ChatGPT、Node.js 和 Xcode Command Line Tools。如果已安装 Orbit 0.5.4，就复用现有安装。构建并注册插件，安装 ThreadOK Launcher，然后运行插件测试。保留正在运行的 ChatGPT 会话，并告诉我在哪里打开启动器。
+> 请从这个仓库安装 ThreadOK。先检查 README「安装」章节的系统和工具要求，然后运行 `bash scripts/install.sh`。保留正在运行的 ChatGPT 会话，并告诉我在哪里打开 ThreadOK Launcher。
 
 ## 工作原理
 
 插件在本机读取 Codex 保存的新会话编号映射，并通过 Codex App Server 的标准输入输出，把验收状态写成聊天标题前缀。插件不会发起模型请求。标题的同步由 Codex 本身处理。
 
-侧栏集成依赖桌面端的界面结构，ChatGPT 更新后可能需要适配。运行 `orbit plugin disable codex-acceptance` 可隐藏按钮，已经写入标题的验收状态仍可见。
+侧栏集成依赖桌面端的界面结构，ChatGPT 更新后可能需要适配。运行 `npm exec --yes --package=@c0sc0s/orbit@0.5.4 -- orbit plugin disable codex-acceptance` 可隐藏按钮，已经写入标题的验收状态仍可见。
 
 ### 本机调试端口
 
