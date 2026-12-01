@@ -6,7 +6,7 @@
 
 ![Demo: a new chat shows Review, then switches to OK after a click](docs/images/demo-en.gif)
 
-[Static screenshot](docs/images/sidebar-en.png)
+[Watch the 9-second demo (GIF)](docs/images/demo-en.gif?raw=true) · [Static screenshot](docs/images/sidebar-en.png)
 
 ## Why ThreadOK
 

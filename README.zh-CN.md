@@ -6,7 +6,7 @@
 
 ![演示：新对话显示待验，点击后切换成已验](docs/images/demo-zh.gif)
 
-[静态截图](docs/images/sidebar-zh.png)
+[播放 9 秒演示（GIF）](docs/images/demo-zh.gif?raw=true) · [静态截图](docs/images/sidebar-zh.png)
 
 ## 为什么做这个
 
