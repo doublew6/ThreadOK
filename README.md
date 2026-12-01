@@ -47,9 +47,15 @@ Open the cloned repository in your agent and paste:
 
 ## How it works
 
-ThreadOK’s badge is attached to a local Codex chat. The plugin reads new-chat ID mappings from Codex’s local settings database and saves the review status as a prefix through the local Codex App Server over standard input/output. The plugin starts no model turns. Codex handles any title synchronization. The launcher enables Orbit’s local-only debug connection on `127.0.0.1`.
+ThreadOK’s badge is attached to a local Codex chat. The plugin reads new-chat ID mappings from Codex’s local settings database and saves the review status as a prefix through the local Codex App Server over standard input/output. The plugin starts no model turns. Codex handles any title synchronization.
 
 The sidebar integration relies on UI details that can change with a desktop update. To remove the badges, run `orbit plugin disable codex-acceptance`. Saved review prefixes stay in the chat titles.
+
+### Local debug port
+
+ThreadOK Launcher starts ChatGPT with a debug port at `127.0.0.1:9341` so Orbit can add the sidebar badges. The port is bound to this Mac. Other processes on the same Mac can connect without authenticating and may be able to inspect or interact with the app while the port is open. Use the launcher on a trusted Mac and keep the port bound to loopback.
+
+To close the port, quit ChatGPT with **⌘Q**. To resume a standard session, open the ChatGPT app directly from Applications.
 
 ## Development
 

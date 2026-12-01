@@ -47,9 +47,15 @@ bash scripts/build-orbit-launcher.sh --install
 
 ## 工作原理
 
-插件在本机读取 Codex 保存的新会话编号映射，并通过 Codex App Server 的标准输入输出，把验收状态写成聊天标题前缀。插件不会发起模型请求。标题的同步由 Codex 本身处理。启动器使用的 Orbit 调试连接仅绑定本机 `127.0.0.1`。
+插件在本机读取 Codex 保存的新会话编号映射，并通过 Codex App Server 的标准输入输出，把验收状态写成聊天标题前缀。插件不会发起模型请求。标题的同步由 Codex 本身处理。
 
 侧栏集成依赖桌面端的界面结构，ChatGPT 更新后可能需要适配。运行 `orbit plugin disable codex-acceptance` 可隐藏按钮，已经写入标题的验收状态仍可见。
+
+### 本机调试端口
+
+ThreadOK Launcher 启动 ChatGPT 时会开启调试端口 `127.0.0.1:9341`，供 Orbit 添加侧栏标签。端口只在这台 Mac 上监听。端口开启期间，同一台 Mac 上的其他进程无需认证即可连接，可能读取应用界面内容或操作应用。请在可信的 Mac 上使用启动器，并保持端口仅绑定本机。
+
+按 **⌘Q** 退出 ChatGPT 即可关闭端口。要恢复普通启动，从「应用程序」直接打开 ChatGPT。
 
 ## 开发和测试
 
