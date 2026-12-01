@@ -1,0 +1,66 @@
+# ThreadOK
+
+[简体中文](README.zh-CN.md)
+
+**Mark which Codex chats you’ve personally verified.** ThreadOK adds a **Review / OK** badge next to each local chat in the Codex sidebar on macOS.
+
+![Demo: Review and OK badges beside example chat titles](docs/images/sidebar-en.png)
+
+## Why ThreadOK
+
+Codex can report a task complete while the result still needs another pass. With several chats open, it’s easy to forget which changes you actually tried. When something turns out to be unfinished, you’re back to searching old chats, locating the right branch, or spending time and tokens doing the work again.
+
+A new chat shows **Review** as soon as it appears in the sidebar. After checking the result yourself, click the badge to mark it **OK**. Click it again to put it back into **Review**. The gear at the top of the sidebar lets you choose English, Chinese, or the Codex language, and change the badge color.
+
+## Install
+
+You need **macOS 13+**, the [ChatGPT desktop app](https://openai.com/chatgpt/desktop/) with Codex, **Node.js 22.13+**, and the **Xcode Command Line Tools**. This is a source install using [Orbit 0.5.4](https://github.com/c0sc0s/CodexOrbit).
+
+Run from the repository root. If Orbit 0.5.4 is already configured, start at the `npm ci` line.
+
+```sh
+npm install --global @c0sc0s/orbit@0.5.4
+orbit install
+npm ci --prefix orbit-plugin
+npm run build --prefix orbit-plugin
+orbit plugin add ./orbit-plugin
+bash scripts/build-orbit-launcher.sh --install
+```
+
+If your Orbit installation uses a Node executable outside your shell’s PATH, pass its absolute path as `CODEX_ACCEPTANCE_ORBIT_NODE` when running the launcher build. The build signs the launcher for local use.
+
+### Open and verify
+
+1. Open **ThreadOK Launcher** from your user Applications folder. Drag it to the Dock for future launches.
+2. If ChatGPT is already open, finish any active work before confirming **Reopen**. The launcher opens ChatGPT through macOS and connects Orbit automatically.
+3. In Codex, open the sidebar. Try a local test chat. Its badge should show **Review** when the chat appears. Once Codex saves the conversation, click **Review → OK → Review**.
+
+![Demo: language and color settings](docs/images/settings-en.png)
+
+If the badges are missing, check `orbit status` and open ChatGPT from **ThreadOK Launcher**. For a new chat, the badge becomes clickable once Codex has saved the conversation. If a rename returns **Retry**, wait for the title to finish saving and try again.
+
+### Install with a coding agent
+
+Open the cloned repository in your agent and paste:
+
+> Install ThreadOK from this checkout using the Install section. Check the macOS, ChatGPT, Node.js, and Xcode Command Line Tools prerequisites. Reuse Orbit 0.5.4 if it’s already installed. Build and register the plugin, install ThreadOK Launcher, and run the plugin tests. Leave any active ChatGPT session open and tell me where to find the launcher.
+
+## How it works
+
+ThreadOK’s badge is attached to a local Codex chat. The plugin reads new-chat ID mappings from Codex’s local settings database and saves the review status as a prefix through the local Codex App Server over standard input/output. The plugin starts no model turns. Codex handles any title synchronization. The launcher enables Orbit’s local-only debug connection on `127.0.0.1`.
+
+The sidebar integration relies on UI details that can change with a desktop update. To remove the badges, run `orbit plugin disable codex-acceptance`. Saved review prefixes stay in the chat titles.
+
+## Development
+
+```sh
+npm test --prefix orbit-plugin
+CODEX_ACCEPTANCE_TEST_CLI="/absolute/path/to/codex" npm test --prefix orbit-plugin
+```
+
+The optional second command exercises title updates through a real Codex CLI in a temporary Codex home. The tests cover new chat badges, saved ID mapping, clicking Review/OK, same-title chats, remote exclusions, and Chinese/English settings.
+
+- [Orbit extension](orbit-plugin/) and [macOS launcher build](scripts/build-orbit-launcher.sh)
+- [Legacy menu bar companion](docs/legacy-companion.md)
+
+ThreadOK is an independent project. [MIT license](LICENSE).

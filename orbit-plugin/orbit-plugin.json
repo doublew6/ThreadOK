@@ -1,0 +1,12 @@
+{
+  "schemaVersion": 1,
+  "id": "codex-acceptance",
+  "version": "0.1.5",
+  "runtimeVersion": "0.1.5",
+  "orbit": {
+    "min": "0.5.4",
+    "maxExclusive": "0.6.0"
+  },
+  "renderer": "dist/renderer.js",
+  "service": "service.mjs"
+}

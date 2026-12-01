@@ -1,0 +1,25 @@
+{
+  "name": "codex-acceptance-orbit",
+  "version": "0.1.5",
+  "description": "A bilingual acceptance switch in the Codex sidebar",
+  "private": true,
+  "type": "module",
+  "license": "MIT",
+  "files": [
+    "orbit-plugin.json",
+    "dist/renderer.js",
+    "service.mjs",
+    "title.mjs"
+  ],
+  "engines": {
+    "node": ">=22.13"
+  },
+  "scripts": {
+    "build": "esbuild renderer.mjs --bundle --format=iife --global-name=CodexPlugin --platform=browser --outfile=dist/renderer.js",
+    "test": "npm run build && node --test"
+  },
+  "devDependencies": {
+    "esbuild": "0.25.12",
+    "happy-dom": "20.14.0"
+  }
+}
