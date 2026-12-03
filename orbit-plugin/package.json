@@ -1,6 +1,6 @@
 {
   "name": "codex-acceptance-orbit",
-  "version": "0.1.5",
+  "version": "0.1.6",
   "description": "A bilingual acceptance switch in the Codex sidebar",
   "private": true,
   "type": "module",

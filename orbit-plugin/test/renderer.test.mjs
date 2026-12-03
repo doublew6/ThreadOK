@@ -207,6 +207,43 @@ test("a save from another window updates this row and yields to later native edi
   }
 });
 
+test("a saved client-key row updates when its native title is stale and the save is idempotent", async () => {
+  const window = new Window();
+  window.document.documentElement.lang = "zh-CN";
+  const clientID = `client-new-thread:${firstID}`;
+  const chat = row(window, clientID, "Example chat");
+  const control = () => chat.querySelector(selector);
+  const calls = [];
+  let savedTitle = "【已验收】 Example chat";
+  let onUpdate;
+  const plugin = start(window, async (method, payload) => {
+    if (method === "acceptance.resolve") return [{ clientThreadID: clientID, threadID: secondID }];
+    calls.push(payload);
+    const before = savedTitle;
+    savedTitle = payload.accepted ? "【已验收】 Example chat" : "【待验收】 Example chat";
+    onUpdate({ id: secondID, before, title: savedTitle });
+    return { ok: true, accepted: payload.accepted, before, title: savedTitle };
+  }, {
+    subscribe(_topic, callback) {
+      onUpdate = callback;
+      return () => {};
+    },
+  });
+
+  try {
+    await until(() => !control().disabled, 70);
+    assert.equal(control().textContent, "待验");
+    control().click();
+    await until(() => control().textContent === "已验");
+    control().click();
+    await until(() => control().textContent === "待验");
+    assert.deepEqual(calls.map(({ accepted }) => accepted), [true, false]);
+  } finally {
+    plugin.dispose();
+    await window.close();
+  }
+});
+
 test("language and color settings update short labels and survive reactivation", async () => {
   const window = new Window({ url: "https://example.test/" });
   window.document.documentElement.lang = "en";

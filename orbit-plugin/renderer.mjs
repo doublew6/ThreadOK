@@ -504,14 +504,16 @@ export function activate(context) {
     feedback.textContent = text;
   }
 
-  function reflectSavedTitle(id, before, after) {
+  function reflectSavedTitle(id, before, after, sidebarBefore = before) {
     const previous = confirming.get(id);
-    if (previous?.after === after) return;
-    const stale = new Set(previous?.after === before ? previous.stale : []);
+    const sameSave = previous?.after === after;
+    const stale = new Set(sameSave || previous?.after === before ? previous.stale : []);
     stale.add(before);
+    // A client-key row can keep its original title even after Codex has saved a newer one.
+    stale.add(sidebarBefore);
     // Keep a bounded set of possible native snapshots after rapid toggles.
-    if (stale.size > 4) stale.delete(stale.values().next().value);
-    confirming.set(id, { stale, after, acknowledged: new WeakSet() });
+    while (stale.size > 4) stale.delete(stale.values().next().value);
+    confirming.set(id, { stale, after, acknowledged: sameSave ? previous.acknowledged : new WeakSet() });
   }
 
   const unsubscribe = context.events?.subscribe("acceptance.changed", (update) => {
@@ -538,7 +540,8 @@ export function activate(context) {
       );
       if (disposed) return;
       if (result?.ok && result.accepted === accepted && typeof result.title === "string") {
-        reflectSavedTitle(id, typeof result.before === "string" ? result.before : target.raw, result.title);
+        const savedBefore = typeof result.before === "string" ? result.before : target.raw;
+        reflectSavedTitle(id, savedBefore, result.title, target.raw);
         announce(labelFor(accepted, language));
       } else {
         const reason = result?.reason ?? "unavailable";
