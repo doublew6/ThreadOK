@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { accessSync, constants } from "node:fs";
+import { accessSync, constants, readdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
@@ -7,6 +7,31 @@ import { DatabaseSync } from "node:sqlite";
 import { formatTitle, isClientThreadID, parseTitle, threadIDPattern } from "./title.mjs";
 
 const localThreadMappingPrefix = "thread-client-id-v1:local%3A";
+const stateDatabasePattern = /^state_(\d+)\.sqlite$/u;
+
+export function readSavedTitles(threadIDs, env = process.env) {
+  if (!Array.isArray(threadIDs) || threadIDs.length > 64 ||
+      !threadIDs.every((id) => typeof id === "string" && threadIDPattern.test(id))) return null;
+  if (!threadIDs.length) return [];
+  const root = env.CODEX_SQLITE_HOME || env.CODEX_HOME || join(env.HOME || homedir(), ".codex");
+  let db;
+  try {
+    const candidates = readdirSync(root).filter((file) => stateDatabasePattern.test(file));
+    candidates.sort((first, second) => Number(second.match(stateDatabasePattern)[1]) - Number(first.match(stateDatabasePattern)[1]));
+    if (!candidates.length) return null;
+    // The desktop sidebar can cache older names, including different names for the same ID.
+    db = new DatabaseSync(join(root, candidates[0]), { readOnly: true });
+    const lookup = db.prepare("SELECT name FROM threads WHERE id = ?");
+    return [...new Set(threadIDs.map((id) => id.toLowerCase()))].flatMap((id) => {
+      const title = lookup.get(id)?.name;
+      return typeof title === "string" && title.trim() ? [{ id, title }] : [];
+    });
+  } catch {
+    return null;
+  } finally {
+    db?.close();
+  }
+}
 
 export function resolveClientThreads(clientThreadIDs, env = process.env) {
   if (!Array.isArray(clientThreadIDs) || clientThreadIDs.length > 64 ||
@@ -56,7 +81,7 @@ function isExecutable(path) {
 }
 
 export async function setAcceptance(payload, { signal, env = process.env } = {}) {
-  const { threadID, accepted, language } = payload ?? {};
+  const { threadID, accepted, language, fallbackTitle } = payload ?? {};
   if (typeof threadID !== "string" || !threadIDPattern.test(threadID) ||
       typeof accepted !== "boolean" || !["zh", "en"].includes(language)) {
     return { ok: false, reason: "invalid-request" };
@@ -124,18 +149,24 @@ export async function setAcceptance(payload, { signal, env = process.env } = {})
     server.stdin.write('{"method":"initialized"}\n');
 
     const current = (await request("thread/read", lookup))?.thread;
-    if (current?.id?.toLowerCase() !== threadID.toLowerCase() ||
-        typeof current.name !== "string" || !current.name.trim()) {
+    if (current?.id?.toLowerCase() !== threadID.toLowerCase()) {
+      return { ok: false, reason: "title-unavailable" };
+    }
+    // Some persisted chats only have a title derived by the desktop sidebar.
+    const before = typeof current.name === "string" && current.name.trim()
+      ? current.name
+      : typeof fallbackTitle === "string" ? fallbackTitle.trim() : "";
+    if (!before) {
       return { ok: false, reason: "title-unavailable" };
     }
 
-    const title = formatTitle(current.name, accepted, language);
+    const title = formatTitle(before, accepted, language);
     if (current.name !== title) {
       await request("thread/name/set", { threadId: threadID, name: title });
       const updated = (await request("thread/read", lookup))?.thread;
       if (updated?.name !== title) return { ok: false, reason: "unconfirmed" };
     }
-    return { ok: true, accepted: parseTitle(title).accepted, title, before: current.name };
+    return { ok: true, accepted: parseTitle(title).accepted, title, before };
   } catch {
     return { ok: false, reason: "unavailable" };
   } finally {
@@ -157,6 +188,7 @@ export async function setAcceptance(payload, { signal, env = process.env } = {})
 export function activate(context) {
   const busy = new Set();
   context.rpc.handle("acceptance.resolve", (payload) => resolveClientThreads(payload?.clientThreadIDs));
+  context.rpc.handle("acceptance.titles", (payload) => readSavedTitles(payload?.threadIDs));
   context.rpc.handle("acceptance.set", async (payload, request) => {
     const id = typeof payload?.threadID === "string" ? payload.threadID.toLowerCase() : undefined;
     if (busy.has(id)) return { ok: false, reason: "busy" };

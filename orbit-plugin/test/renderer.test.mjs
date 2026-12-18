@@ -41,7 +41,7 @@ function row(window, id, title, { host = "local", link = false, bareID = false, 
   return row;
 }
 
-function start(window, rpc, events) {
+function start(window, rpc, events, readTitles = async () => []) {
   const compile = new Function(
     "document", "navigator", "MutationObserver", "getComputedStyle",
     "requestAnimationFrame", "cancelAnimationFrame",
@@ -52,7 +52,11 @@ function start(window, rpc, events) {
     window.getComputedStyle.bind(window), window.requestAnimationFrame.bind(window),
     window.cancelAnimationFrame.bind(window),
   );
-  return plugin.activate({ events, rpc: { call: rpc }, onDispose() {} });
+  return plugin.activate({
+    events,
+    rpc: { call: (method, params, options) => method === "acceptance.titles" ? readTitles(params) : rpc(method, params, options) },
+    onDispose() {},
+  });
 }
 
 async function until(check, attempts = 25) {
@@ -81,7 +85,7 @@ test("updates the clicked native row by ID and keeps title nodes owned by Codex"
     assert.equal(b.querySelector(selector).textContent, "待验");
     b.querySelector(selector).querySelector("span:last-child").click();
     await until(() => b.querySelector(selector).textContent === "已验");
-    assert.deepEqual(calls, [{ method: "acceptance.set", threadID: secondID, accepted: true, language: "zh" }]);
+    assert.deepEqual(calls, [{ method: "acceptance.set", threadID: secondID, accepted: true, language: "zh", fallbackTitle: "相同的标题" }]);
     assert.equal(nativeClicks, 0);
     assert.equal(a.querySelector(selector).textContent, "待验");
 
@@ -126,6 +130,7 @@ test("adds English controls to newly rendered local chats, skips remote and inva
     assert.equal(control.getAttribute("aria-checked"), "true");
     assert.equal(control.textContent, "Retry");
     assert.match(control.title, /save the chat title/u);
+    assert.equal(plugin.isActive(), true);
     local.remove();
     await until(() => plugin.status().switches === 0);
   } finally {
@@ -169,7 +174,7 @@ test("shows pending review as soon as a new chat appears and enables it when the
     assert.equal(chat.querySelectorAll(selector).length, 1);
     control().click();
     await until(() => control().textContent === "已验");
-    assert.deepEqual(calls, [{ method: "acceptance.set", threadID: secondID, accepted: true, language: "zh" }]);
+    assert.deepEqual(calls, [{ method: "acceptance.set", threadID: secondID, accepted: true, language: "zh", fallbackTitle: "First message preview" }]);
   } finally {
     plugin.dispose();
     await window.close();
@@ -277,6 +282,259 @@ test("language and color settings update short labels and survive reactivation",
   } finally {
     reopened?.dispose();
     plugin.dispose();
+    await window.close();
+  }
+});
+
+test("an RPC timeout lets Orbit reload the sidebar without repeating an unconfirmed click", async () => {
+  const window = new Window();
+  window.document.documentElement.lang = "zh-CN";
+  const chat = row(window, firstID, "Example chat");
+  const other = row(window, secondID, "【已验收】 Another chat");
+  const control = () => chat.querySelector(selector);
+  let attempts = 0;
+  const plugin = start(window, async () => {
+    attempts += 1;
+    throw new Error("RPC timed out");
+  });
+  let reloaded;
+  try {
+    control().click();
+    await until(() => control()?.hasAttribute("data-error"));
+    assert.equal(plugin.isActive?.(), false, "Orbit should consider the renderer inactive");
+    assert.equal(control().textContent, "重连中");
+    assert.equal(control().getAttribute("aria-checked"), "false");
+    assert.equal(other.querySelector(selector).textContent, "已验");
+    control().click();
+    assert.equal(attempts, 1);
+    plugin.dispose();
+    reloaded = start(window, async (_method, payload) => {
+      attempts += 1;
+      return { ok: true, accepted: payload.accepted, title: "【已验收】 Example chat" };
+    });
+    assert.equal(attempts, 1);
+    assert.equal(reloaded.isActive?.(), true);
+    control().click();
+    await until(() => control().textContent === "已验");
+    assert.equal(attempts, 2);
+  } finally {
+    reloaded?.dispose();
+    plugin.dispose();
+    await window.close();
+  }
+});
+
+test("keeps saved labels and accepts clicks after a single background title timeout", async () => {
+  const window = new Window();
+  window.document.documentElement.lang = "zh-CN";
+  const reviewed = row(window, firstID, "【已验收】 Reviewed chat");
+  const pending = row(window, secondID, "Pending chat");
+  let lookups = 0;
+  let writes = 0;
+  const plugin = start(window, async (method, payload) => {
+    assert.equal(method, "acceptance.set");
+    assert.equal(payload.threadID, secondID);
+    writes += 1;
+    return { ok: true, accepted: true, title: "【已验收】 Pending chat" };
+  }, undefined, async () => {
+    lookups += 1;
+    throw new Error("RPC timed out");
+  });
+  try {
+    await Promise.resolve();
+    assert.equal(lookups, 1);
+    assert.equal(plugin.isActive(), true);
+    assert.equal(reviewed.querySelector(selector).textContent, "已验");
+    assert.equal(pending.querySelector(selector).textContent, "待验");
+    pending.querySelector(selector).click();
+    await until(() => pending.querySelector(selector).textContent === "已验");
+    assert.equal(writes, 1);
+  } finally {
+    plugin.dispose();
+    await window.close();
+  }
+});
+
+test("requests a reconnect after repeated background timeouts while preserving all labels", async () => {
+  const window = new Window();
+  window.document.documentElement.lang = "zh-CN";
+  const reviewed = row(window, firstID, "【已验收】 Reviewed chat");
+  const pending = row(window, secondID, "Pending chat");
+  const plugin = start(window, () => assert.fail("Background reads must not write"), undefined, async () => {
+    throw new Error("RPC timed out");
+  });
+  try {
+    for (let next = 0; next < 2; next += 1) {
+      await Promise.resolve();
+      window.dispatchEvent(new window.Event("focus"));
+    }
+    const reviewedControl = reviewed.querySelector(selector);
+    await until(() => reviewedControl.title.includes("重新连接"));
+    assert.equal(plugin.isActive(), false);
+    assert.equal(reviewedControl.textContent, "已验");
+    assert.equal(pending.querySelector(selector).textContent, "待验");
+  } finally {
+    plugin.dispose();
+    await window.close();
+  }
+});
+
+test("a client-thread lookup with a missing Orbit binding requests reconnection", async () => {
+  const window = new Window();
+  const chat = row(window, `client-new-thread:${firstID}`, "Example chat");
+  let failures = 0;
+  const plugin = start(window, async (method) => {
+    assert.equal(method, "acceptance.resolve");
+    failures += 1;
+    throw new Error("Plugin service is unavailable");
+  });
+  try {
+    assert.equal(chat.querySelector(selector).disabled, true);
+    await until(() => failures > 0, 70);
+    assert.equal(plugin.isActive?.(), false);
+  } finally {
+    plugin.dispose();
+    await window.close();
+  }
+});
+
+test("reflects a confirmed click while Codex suspends animation frames", async () => {
+  const window = new Window();
+  window.document.documentElement.lang = "zh-CN";
+  let visibility = "visible";
+  Object.defineProperty(window.document, "visibilityState", { get: () => visibility });
+  window.requestAnimationFrame = () => 1;
+
+  const chat = row(window, firstID, "Example chat");
+  const control = () => chat.querySelector(selector);
+  const calls = [];
+  const plugin = start(window, async (method, payload) => {
+    calls.push({ method, ...payload });
+    return { ok: true, accepted: true, title: "【已验收】 Example chat" };
+  });
+  try {
+    control().click();
+    visibility = "hidden";
+    window.document.dispatchEvent(new window.Event("visibilitychange"));
+    await until(() => control().textContent === "已验");
+    assert.deepEqual(calls, [{ method: "acceptance.set", threadID: firstID, accepted: true, language: "zh", fallbackTitle: "Example chat" }]);
+    assert.equal(control().disabled, false);
+  } finally {
+    plugin.dispose();
+    await window.close();
+  }
+});
+
+test("enables an already-mapped client-key row in a hidden Codex window", async () => {
+  const window = new Window();
+  Object.defineProperty(window.document, "visibilityState", { value: "hidden" });
+  window.requestAnimationFrame = () => 1;
+  const clientID = `client-new-thread:${firstID}`;
+  const chat = row(window, clientID, "Example chat");
+  const control = () => chat.querySelector(selector);
+  const plugin = start(window, async (method, payload) => {
+    assert.equal(method, "acceptance.resolve");
+    assert.deepEqual(payload.clientThreadIDs, [clientID]);
+    return [{ clientThreadID: clientID, threadID: secondID }];
+  });
+  try {
+    assert.equal(control().disabled, true);
+    await until(() => !control().disabled, 70);
+    assert.equal(control().hasAttribute("data-chat-creating"), false);
+  } finally {
+    plugin.dispose();
+    await window.close();
+  }
+});
+
+test("keeps accepting clicks through four review round trips without a native title refresh", async () => {
+  const window = new Window();
+  window.document.documentElement.lang = "zh-CN";
+  const chat = row(window, firstID, "Example chat");
+  const control = () => chat.querySelector(selector);
+  const calls = [];
+  let title = "Example chat";
+  const plugin = start(window, async (method, payload) => {
+    assert.equal(method, "acceptance.set");
+    assert.equal(payload.threadID, firstID);
+    const before = title;
+    title = payload.accepted ? "【已验收】 Example chat" : "【待验收】 Example chat";
+    calls.push(payload.accepted);
+    return { ok: true, accepted: payload.accepted, title, before };
+  });
+  try {
+    for (let round = 0; round < 4; round += 1) {
+      for (const accepted of [true, false]) {
+        control().click();
+        await until(() => control().getAttribute("aria-checked") === String(accepted));
+        assert.equal(control().disabled, false);
+      }
+    }
+    assert.deepEqual(calls, [true, false, true, false, true, false, true, false]);
+  } finally {
+    plugin.dispose();
+    await window.close();
+  }
+});
+
+test("includes the native displayed title when marking a persisted unnamed chat", async () => {
+  const window = new Window();
+  window.document.documentElement.lang = "zh-CN";
+  const title = "/example/documents/notes.md";
+  const chat = row(window, firstID, title);
+  const control = () => chat.querySelector(selector);
+  const plugin = start(window, async (method, payload) => {
+    assert.equal(method, "acceptance.set");
+    assert.equal(payload.fallbackTitle, title);
+    return { ok: true, accepted: true, title: "【已验收】 " + title, before: title };
+  });
+  try {
+    assert.equal(control().textContent, "待验");
+    control().click();
+    await until(() => control().textContent === "已验");
+    assert.equal(chat.querySelector(titleSelector).textContent, title);
+  } finally {
+    plugin.dispose();
+    await window.close();
+  }
+});
+
+test("uses the saved title and status when the same chat has two different cached sidebar titles", async () => {
+  const window = new Window();
+  window.document.documentElement.lang = "zh-CN";
+  const first = row(window, firstID, "Old project title");
+  const second = row(window, firstID, "Old pinned title");
+  const labels = () => [first, second].map(chat => chat.querySelector(selector).textContent);
+  const titles = () => [first, second].map(chat => chat.querySelector(titleSelector).textContent);
+  let saved = "【已验收】 Renamed chat";
+  let toggles = 0;
+  const plugin = start(window, async (method, payload) => {
+    assert.equal(method, "acceptance.set");
+    assert.equal(payload.threadID, firstID);
+    assert.equal(payload.accepted, false);
+    toggles += 1;
+    const before = saved;
+    saved = "【待验收】 Renamed chat";
+    return { ok: true, accepted: false, title: saved, before };
+  }, undefined, async ({ threadIDs }) => {
+    assert.deepEqual(threadIDs, [firstID]);
+    return [{ id: firstID, title: saved }];
+  });
+  try {
+    await until(() => labels().every(label => label === "已验"));
+    assert.deepEqual(titles(), ["Renamed chat", "Renamed chat"]);
+    second.querySelector(selector).click();
+    await until(() => labels().every(label => label === "待验"));
+    assert.equal(toggles, 1);
+    assert.deepEqual(titles(), ["Renamed chat", "Renamed chat"]);
+
+    saved = "【待验收】 Renamed again";
+    window.dispatchEvent(new window.Event("focus"));
+    await until(() => titles().every(title => title === "Renamed again"));
+    assert.equal(first.getAttribute("data-app-action-sidebar-thread-title"), "Old project title");
+  } finally {
+    plugin.dispose();
+    assert.deepEqual(titles(), ["Old project title", "Old pinned title"]);
     await window.close();
   }
 });

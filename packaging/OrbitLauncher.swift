@@ -3,7 +3,7 @@ import Darwin
 import Foundation
 import OSLog
 
-private let chatGPTBundleID = "com.openai.codex"
+let chatGPTBundleID = "com.openai.codex"
 private let port = "9341"
 private let launchLog = Logger(subsystem: "app.codexacceptance.launcher", category: "startup")
 
@@ -16,12 +16,80 @@ private struct LaunchError: LocalizedError {
     var errorDescription: String? { message }
 }
 
-private struct CommandResult {
+struct CommandResult {
     let status: Int32
     let output: String
+
+    fileprivate func checkSuccess() throws {
+        guard status == 0 else {
+            throw LaunchError(message: output.trimmingCharacters(in: .whitespacesAndNewlines))
+        }
+    }
 }
 
-private func run(_ executable: URL, _ arguments: [String]) throws -> CommandResult {
+private struct OrbitStart: Decodable {
+    let status: String
+}
+
+struct OrbitStatus: Decodable {
+    struct Daemon: Decodable {
+        let running: Bool
+        let conflict: Bool?
+    }
+
+    struct Window: Decodable {
+        struct Plugin: Decodable {
+            let id: String
+            let state: String
+        }
+        let plugins: [Plugin]
+    }
+
+    let daemon: Daemon
+    let windows: [Window]?
+
+    var needsRepair: Bool {
+        guard daemon.conflict != true else { return false }
+        return !daemon.running || windows?.contains { window in
+            window.plugins.contains { $0.id == "codex-acceptance" && $0.state == "inactive" }
+        } == true
+    }
+}
+
+func attachOrbit(
+    waitBetweenChecks: () -> Void = { Thread.sleep(forTimeInterval: 1) },
+    using invoke: (String, [String]) throws -> CommandResult
+) throws {
+    let arguments = ["--attach"]
+    let result = try invoke("start", arguments)
+    try result.checkSuccess()
+    let start = try JSONDecoder().decode(OrbitStart.self, from: Data(result.output.utf8))
+    guard start.status == "already-running" else { return }
+
+    // Orbit can retain a renderer from the previous Codex session with a stale RPC connection.
+    let stop = try invoke("stop", [])
+    if stop.status != 0 {
+        // Cleanup can continue after Orbit's stop command returns a timeout.
+        var released = false
+        for attempt in 0..<35 {
+            guard let status = try? invoke("status", []), status.status == 0,
+                  let daemon = try? JSONDecoder().decode(OrbitStatus.self, from: Data(status.output.utf8)).daemon,
+                  daemon.conflict != true else { break }
+            if !daemon.running {
+                released = true
+                break
+            }
+            if attempt < 34 { waitBetweenChecks() }
+        }
+        guard released else {
+            try stop.checkSuccess()
+            return
+        }
+    }
+    try invoke("start", arguments).checkSuccess()
+}
+
+func run(_ executable: URL, _ arguments: [String]) throws -> CommandResult {
     let process = Process()
     let pipe = Pipe()
     process.executableURL = executable
@@ -34,6 +102,16 @@ private func run(_ executable: URL, _ arguments: [String]) throws -> CommandResu
     let output = pipe.fileHandleForReading.readDataToEndOfFile()
     process.waitUntilExit()
     return CommandResult(status: process.terminationStatus, output: String(decoding: output, as: UTF8.self))
+}
+
+func installedCodexURL() -> URL? {
+    // Match Orbit's lookup so it can attach to the app we start.
+    let locations = [
+        URL(fileURLWithPath: "/Applications/Codex.app"),
+        FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Applications/Codex.app"),
+        URL(fileURLWithPath: "/Applications/ChatGPT.app"),
+    ]
+    return locations.first { Bundle(url: $0)?.bundleIdentifier == chatGPTBundleID }?.standardizedFileURL
 }
 
 private func listeners() throws -> [pid_t] {
@@ -60,7 +138,7 @@ private func reportPortConflict(_ pids: [pid_t]) -> LaunchError {
         .joined(separator: "\n\n"))
 }
 
-private struct OrbitInstallation {
+struct OrbitInstallation {
     let node: URL
     let entry: URL
     let config: URL
@@ -84,11 +162,31 @@ private struct OrbitInstallation {
     }
 
     func attach() throws {
-        let result = try run(node, [entry.path, "start", "--config", config.path, "--port", port, "--attach"])
-        guard result.status == 0 else {
-            throw LaunchError(message: result.output.trimmingCharacters(in: .whitespacesAndNewlines))
+        try attachOrbit { command, arguments in
+            // The managed status command checks ownership without querying a stuck window.
+            if command == "status" { return try run(node, [entry.path, "status", "--json"]) }
+            return try control(command, arguments)
         }
     }
+
+    func needsRepair() throws -> Bool {
+        let result = try control("status")
+        try result.checkSuccess()
+        return try JSONDecoder().decode(OrbitStatus.self, from: Data(result.output.utf8)).needsRepair
+    }
+
+    private func control(_ command: String, _ arguments: [String] = []) throws -> CommandResult {
+        try run(node, [entry.path, command, "--config", config.path, "--port", port] + arguments)
+    }
+}
+
+func ownedCodexOrbitPID() throws -> pid_t? {
+    guard let url = installedCodexURL() else { return nil }
+    let running = NSRunningApplication.runningApplications(withBundleIdentifier: chatGPTBundleID)
+    guard let app = running.first(where: { $0.bundleURL?.standardizedFileURL == url && !$0.isTerminated }) else {
+        return nil
+    }
+    return try listeners().contains(app.processIdentifier) ? app.processIdentifier : nil
 }
 
 @MainActor
@@ -105,15 +203,9 @@ private final class Launcher: NSObject, NSApplicationDelegate {
         }
     }
 
-    private func openWithAcceptance() async throws {
+    func openWithAcceptance(reopening updatedApp: NSRunningApplication? = nil) async throws {
         let orbit = try OrbitInstallation()
-        // Match Orbit's installation lookup so the app we start is the app it can attach to.
-        let appLocations = [
-            URL(fileURLWithPath: "/Applications/Codex.app"),
-            FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Applications/Codex.app"),
-            URL(fileURLWithPath: "/Applications/ChatGPT.app"),
-        ]
-        guard let appURL = appLocations.first(where: { Bundle(url: $0)?.bundleIdentifier == chatGPTBundleID }) else {
+        guard let appURL = installedCodexURL() else {
             throw LaunchError(message: localized("请先安装官方 ChatGPT 桌面应用。", "Install the official ChatGPT desktop app first."))
         }
         let running = NSRunningApplication.runningApplications(withBundleIdentifier: chatGPTBundleID).filter {
@@ -130,24 +222,24 @@ private final class Launcher: NSObject, NSApplicationDelegate {
             return
         }
         if !running.isEmpty {
-            launchLog.notice("Waiting for confirmation to reopen ChatGPT.")
-            let alert = NSAlert()
-            alert.messageText = localized("重新打开 ChatGPT？", "Reopen ChatGPT?")
-            alert.informativeText = localized(
-                "ChatGPT 已经打开。手头的任务结束后，可以重新打开来启用侧栏验收标签。",
-                "ChatGPT is already open. When your active tasks are done, reopen it to enable acceptance labels."
-            )
-            alert.addButton(withTitle: localized("重新打开", "Reopen"))
-            alert.addButton(withTitle: localized("稍后", "Later"))
-            guard present(alert) == .alertFirstButtonReturn else {
-                launchLog.notice("Reopening deferred.")
-                return
+            if let updatedApp {
+                // The monitor may only quit the process that triggered the update event.
+                guard running.count == 1, running[0].processIdentifier == updatedApp.processIdentifier else {
+                    throw LaunchError(message: "Codex changed during the update. Automatic reopen stopped.")
+                }
+            } else {
+                launchLog.notice("Waiting for confirmation to reopen ChatGPT.")
+                guard confirmReopen() else {
+                    launchLog.notice("Reopening deferred.")
+                    return
+                }
             }
             let pids = running.map(\.processIdentifier)
             guard running.allSatisfy({ hasExited($0.processIdentifier) || $0.terminate() }) else {
                 throw LaunchError(message: localized("ChatGPT 未退出。可以用 ⌘Q 退出后再点这个图标。", "ChatGPT did not quit. You can press ⌘Q and try this launcher again."))
             }
-            for _ in 0..<60 {
+            let quitChecks = updatedApp == nil ? 60 : 192
+            for _ in 0..<quitChecks {
                 if pids.allSatisfy(hasExited) { break }
                 try await Task.sleep(for: .milliseconds(250))
             }
@@ -157,6 +249,9 @@ private final class Launcher: NSObject, NSApplicationDelegate {
         }
         let newOwners = try listeners()
         guard newOwners.isEmpty else { throw reportPortConflict(newOwners) }
+        if updatedApp != nil && NSRunningApplication.runningApplications(withBundleIdentifier: chatGPTBundleID).contains(where: { !$0.isTerminated }) {
+            throw LaunchError(message: "Codex was already reopened. Automatic reopen stopped.")
+        }
 
         let config = NSWorkspace.OpenConfiguration()
         config.allowsRunningApplicationSubstitution = false
@@ -177,6 +272,18 @@ private final class Launcher: NSObject, NSApplicationDelegate {
             }
             throw LaunchError(message: localized("ChatGPT 已打开，但侧栏扩展连接超时。", "ChatGPT opened, but its sidebar extension connection timed out."))
         }.value
+    }
+
+    private func confirmReopen() -> Bool {
+        let alert = NSAlert()
+        alert.messageText = localized("重新打开 ChatGPT？", "Reopen ChatGPT?")
+        alert.informativeText = localized(
+            "ChatGPT 已经打开。手头的任务结束后，可以重新打开来启用侧栏验收标签。",
+            "ChatGPT is already open. When your active tasks are done, reopen it to enable acceptance labels."
+        )
+        alert.addButton(withTitle: localized("重新打开", "Reopen"))
+        alert.addButton(withTitle: localized("稍后", "Later"))
+        return present(alert) == .alertFirstButtonReturn
     }
 
     private func showError(_ error: Error) {
@@ -202,7 +309,17 @@ private final class Launcher: NSObject, NSApplicationDelegate {
 @MainActor
 private enum OrbitLauncher {
     static func main() {
-        if CommandLine.arguments.dropFirst().first == "--check" {
+        let mode = CommandLine.arguments.dropFirst().first
+        if mode == "--watch-updates" || mode == "--watch-launches" {
+            let launcher = Launcher()
+            let monitor = CodexUpdateMonitor(reopenEveryLaunch: mode == "--watch-launches") { app in
+                try await launcher.openWithAcceptance(reopening: app)
+            }
+            monitor.start()
+            withExtendedLifetime(monitor) { RunLoop.main.run() }
+            return
+        }
+        if mode == "--check" {
             do {
                 _ = try OrbitInstallation()
                 print("Orbit and the enabled acceptance plugin are available.")

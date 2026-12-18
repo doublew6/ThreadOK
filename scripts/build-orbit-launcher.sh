@@ -23,7 +23,9 @@ fi
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 sdk="$(xcrun --sdk macosx --show-sdk-path)"
 target="$(uname -m)-apple-macos13.0"
-xcrun swiftc -sdk "$sdk" -target "$target" -parse-as-library -O "$project_dir/packaging/OrbitLauncher.swift" -o "$app/Contents/MacOS/OrbitLauncher"
+xcrun swiftc -sdk "$sdk" -target "$target" -parse-as-library -O \
+  "$project_dir/packaging/OrbitLauncher.swift" "$project_dir/packaging/CodexUpdateMonitor.swift" \
+  -o "$app/Contents/MacOS/OrbitLauncher"
 install -m 0644 "$project_dir/packaging/OrbitLauncher.plist" "$app/Contents/Info.plist"
 icon_workdir="$(mktemp -d "${TMPDIR:-/tmp}/threadok-icon.XXXXXXXX")"
 trap 'rm -r "$icon_workdir"' EXIT

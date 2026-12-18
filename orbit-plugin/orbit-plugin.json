@@ -1,8 +1,8 @@
 {
   "schemaVersion": 1,
   "id": "codex-acceptance",
-  "version": "0.1.6",
-  "runtimeVersion": "0.1.6",
+  "version": "0.1.12",
+  "runtimeVersion": "0.1.12",
   "orbit": {
     "min": "0.5.4",
     "maxExclusive": "0.6.0"

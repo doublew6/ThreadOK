@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
-import { resolveClientThreads, setAcceptance } from "../service.mjs";
+import { readSavedTitles, resolveClientThreads, setAcceptance } from "../service.mjs";
 import { formatTitle } from "../title.mjs";
 
 test("title formatting preserves normal titles and handles legacy status prefixes", () => {
@@ -50,6 +50,30 @@ test("resolves only unambiguous persisted local client keys", async () => {
   }
 });
 
+test("reads titles in the latest Codex state database for just the requested chat IDs", async () => {
+  const root = await mkdtemp(join(tmpdir(), "codex-acceptance-titles-"));
+  const id = "00000000-0000-4000-8000-000000000010";
+  const other = "00000000-0000-4000-8000-000000000011";
+  const env = { CODEX_SQLITE_HOME: root };
+  try {
+    for (const [version, title] of [[9, "Old title"], [10, "【已验收】 Renamed chat"]]) {
+      const db = new DatabaseSync(join(root, `state_${version}.sqlite`));
+      try {
+        db.exec("CREATE TABLE threads (id TEXT PRIMARY KEY, name TEXT)");
+        const insert = db.prepare("INSERT INTO threads VALUES (?, ?)");
+        insert.run(id, title);
+        insert.run(other, "Another chat");
+      } finally {
+        db.close();
+      }
+    }
+    assert.deepEqual(readSavedTitles([id, id], env), [{ id, title: "【已验收】 Renamed chat" }]);
+    assert.equal(readSavedTitles(["not a thread ID"], env), null);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 test("persists both statuses through the real Codex CLI in a temporary home", {
   skip: !process.env.CODEX_ACCEPTANCE_TEST_CLI,
   timeout: 20_000,
@@ -71,15 +95,73 @@ test("persists both statuses through the real Codex CLI in a temporary home", {
       await rpc("thread/name/set", { threadId: thread, name: "Example activity" });
       return thread;
     });
-    assert.deepEqual(await setAcceptance({ threadID: id, accepted: true, language: "zh" }, { env }), {
-      ok: true, accepted: true, title: "【已验收】 Example activity", before: "Example activity",
-    });
-    assert.deepEqual(await setAcceptance({ threadID: id, accepted: false, language: "en" }, { env }), {
-      ok: true, accepted: false, title: "[Pending review] Example activity", before: "【已验收】 Example activity",
-    });
+    let before = "Example activity";
+    for (let round = 0; round < 4; round += 1) {
+      for (const [accepted, language, title] of [
+        [true, "zh", "【已验收】 Example activity"],
+        [false, "en", "[Pending review] Example activity"],
+      ]) {
+        assert.deepEqual(await setAcceptance({ threadID: id, accepted, language }, { env }), {
+          ok: true, accepted, title, before,
+        });
+        assert.deepEqual(readSavedTitles([id], env), [{ id, title }]);
+        before = title;
+      }
+    }
     const request = { threadId: id, includeTurns: false };
     const final = await withFixtureServer(executable, env, (rpc) => rpc("thread/read", request));
     assert.equal(final.thread.name, "[Pending review] Example activity");
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("accepts an unnamed persisted chat using its displayed title, then preserves a saved rename", {
+  skip: !process.env.CODEX_ACCEPTANCE_TEST_CLI,
+  timeout: 20_000,
+}, async () => {
+  const executable = process.env.CODEX_ACCEPTANCE_TEST_CLI;
+  const root = await mkdtemp(join(tmpdir(), "codex-acceptance-unnamed-"));
+  const env = {
+    CODEX_ACCEPTANCE_CODEX_PATH: executable,
+    CODEX_HOME: root,
+    CODEX_SQLITE_HOME: root,
+    HOME: root,
+    PATH: "/usr/bin:/bin",
+  };
+  try {
+    const id = await withFixtureServer(executable, env, async (rpc) => {
+      const result = await rpc("thread/start", { cwd: root });
+      await rpc("thread/name/set", { threadId: result.thread.id, name: "Seed title" });
+      return result.thread.id;
+    });
+    // Keep the chat persisted but reproduce Codex's nullable name field.
+    const file = (await readdir(root)).find(name => /^state_\d+\.sqlite$/u.test(name));
+    assert.ok(file);
+    const db = new DatabaseSync(join(root, file));
+    try {
+      db.prepare("UPDATE threads SET name = NULL WHERE id = ?").run(id);
+    } finally {
+      db.close();
+    }
+    const current = await withFixtureServer(executable, env, (rpc) =>
+      rpc("thread/read", { threadId: id, includeTurns: false }),
+    );
+    assert.equal(current.thread.name ?? "", "");
+    assert.deepEqual(await setAcceptance({ threadID: id, accepted: true, language: "zh" }, { env }), {
+      ok: false, reason: "title-unavailable",
+    });
+    const fallbackTitle = "/example/documents/notes.md";
+    assert.deepEqual(await setAcceptance({ threadID: id, accepted: true, language: "zh", fallbackTitle }, { env }), {
+      ok: true, accepted: true, title: "【已验收】 /example/documents/notes.md", before: fallbackTitle,
+    });
+    assert.deepEqual(readSavedTitles([id], env), [{ id, title: "【已验收】 /example/documents/notes.md" }]);
+    await withFixtureServer(executable, env, (rpc) =>
+      rpc("thread/name/set", { threadId: id, name: "【已验收】 New title" }),
+    );
+    assert.deepEqual(await setAcceptance({ threadID: id, accepted: false, language: "zh", fallbackTitle }, { env }), {
+      ok: true, accepted: false, title: "【待验收】 New title", before: "【已验收】 New title",
+    });
   } finally {
     await rm(root, { recursive: true, force: true });
   }

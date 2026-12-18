@@ -40,6 +40,10 @@ bash scripts/install.sh
 
 如果没看到标签，先从 **ThreadOK Launcher** 打开 ChatGPT，再用 `npm exec --yes --package=@c0sc0s/orbit@0.5.4 -- orbit status` 查看连接状态。新会话在 Codex 保存后即可点击标签。如果显示「重试」，等标题保存好再点一次。
 
+### 启动后自动恢复标签
+
+安装启动器后，可在仓库里运行 `bash scripts/auto-reopen.sh enable`，让 Codex 更新后的首次启动自动接回 ThreadOK。希望手动重启同一版本也恢复标签时，运行 `bash scripts/auto-reopen.sh always`。从 Codex 图标打开时，窗口会短暂关闭，再带着标签自动打开。macOS 会在登录时启动监听器。运行 `bash scripts/auto-reopen.sh disable` 可关闭。
+
 ### 交给 AI 帮你安装
 
 在 AI 编程助手中打开克隆好的仓库，然后发送：

@@ -259,6 +259,9 @@ function createSettings(root, save) {
 }
 
 function errorMessage(reason, language) {
+  if (reason === "reconnecting") {
+    return language === "zh" ? "正在重新连接 ThreadOK，稍后再试。" : "Reconnecting ThreadOK. Try again in a moment.";
+  }
   if (reason === "title-unavailable") {
     return language === "zh" ? "等 Codex 保存标题后再试。" : "Wait for Codex to save the chat title.";
   }
@@ -299,6 +302,7 @@ export function activate(context) {
   const resolvedThreads = new Map();
   const busy = new Set();
   const confirming = new Map();
+  const savedTitles = new Map();
   const failures = new Map();
   const expires = new Map();
   const style = document.createElement("style");
@@ -311,8 +315,14 @@ export function activate(context) {
   (document.body ?? document.documentElement).append(feedback);
 
   let frame = null;
+  let scanScheduled = false;
   let creationTimer;
+  let lookupInFlight = false;
+  let titleIDs = [];
+  let titleLookupInFlight = false;
   let disposed = false;
+  let connectionLost = false;
+  let backgroundTimeouts = 0;
   let preferences = loadPreferences(context.config);
   let settings;
   let settingsKey;
@@ -329,7 +339,9 @@ export function activate(context) {
   }
 
   document.defaultView.addEventListener("storage", onStorage);
+  document.defaultView.addEventListener("focus", refreshSavedTitles);
   document.addEventListener("pointerdown", closeSettings, true);
+  document.addEventListener("visibilitychange", onVisibilityChange);
 
   function renderSettings() {
     const root = document.querySelector(sidebarSelector);
@@ -368,6 +380,8 @@ export function activate(context) {
   }
 
   function liveTitle(target) {
+    const saved = savedTitles.get(target.id);
+    if (saved !== undefined) return saved;
     const recent = confirming.get(target.id);
     if (!recent) return target.raw;
     if (recent.after === target.raw) {
@@ -417,16 +431,18 @@ export function activate(context) {
     const { original, accepted } = creating ? { original: title, accepted: false } : parseTitle(title);
     const error = failures.get(target.id);
     const action = language === "zh" ? "验收状态" : "Acceptance status";
-    const label = error ? (language === "zh" ? "重试" : "Retry") : shortLabel(accepted, language);
+    const label = error === "reconnecting"
+      ? (language === "zh" ? "重连中" : "Connecting")
+      : error ? (language === "zh" ? "重试" : "Retry") : shortLabel(accepted, language);
     const accent = colors[preferences.color][0];
     if (entry.button.style.getPropertyValue("--acceptance-accent") !== accent) {
       entry.button.style.setProperty("--acceptance-accent", accent);
     }
     setAttribute(entry.button, "aria-checked", String(accepted));
     setAttribute(entry.button, "aria-label", `${action} · ${original || title}`);
-    const hint = creating
+    const hint = error || connectionLost ? errorMessage(error ?? "reconnecting", language) : creating
       ? (language === "zh" ? "会话创建后可切换验收状态。" : "You can change the review status once this chat is created.")
-      : error ? errorMessage(error, language) : labelFor(accepted, language);
+      : labelFor(accepted, language);
     if (entry.button.title !== hint) entry.button.title = hint;
     const disabled = creating || busy.has(target.id);
     if (entry.button.disabled !== disabled) entry.button.disabled = disabled;
@@ -434,7 +450,7 @@ export function activate(context) {
     entry.button.toggleAttribute("data-error", Boolean(error));
     if (entry.label.textContent !== label) entry.label.textContent = label;
 
-    const visible = parseTitle(target.raw).original;
+    const visible = original;
     const previous = entry.presentation;
     if (previous?.raw === target.raw && entry.title.contains(previous.node) && previous.node.data === visible) return;
     restore(row, entry);
@@ -453,6 +469,7 @@ export function activate(context) {
 
   function scan() {
     frame = null;
+    scanScheduled = false;
     if (disposed) return;
     renderSettings();
     for (const [row, entry] of rows) {
@@ -465,46 +482,119 @@ export function activate(context) {
       else if (previous) remove(row, previous);
     }
     checkCreatingRows();
+    const available = [...new Set([...rows.values()].map(({ id }) => id).filter(Boolean))].sort();
+    if (available.length !== titleIDs.length || available.some((id, index) => id !== titleIDs[index])) {
+      titleIDs = available;
+      for (const id of savedTitles.keys()) {
+        if (!available.includes(id)) savedTitles.delete(id);
+      }
+      void refreshSavedTitles();
+    }
+  }
+
+  async function refreshSavedTitles() {
+    if (disposed || connectionLost || titleLookupInFlight || !titleIDs.length) return;
+    titleLookupInFlight = true;
+    const ids = titleIDs;
+    try {
+      for (let index = 0; index < ids.length && !disposed; index += 32) {
+        const batch = ids.slice(index, index + 32);
+        const earlierSaves = new Map(batch.map((id) => [id, confirming.get(id)]));
+        const reply = await context.rpc.call(
+          "acceptance.titles", { threadIDs: batch },
+          { signal: context.signal, timeoutMs: 3000 },
+        );
+        backgroundTimeouts = 0;
+        if (disposed || !Array.isArray(reply)) break;
+        const titles = new Map(reply.filter((item) => typeof item?.title === "string").map(({ id, title }) => [id, title]));
+        for (const id of batch) {
+          if (!titleIDs.includes(id) || busy.has(id) || earlierSaves.get(id) !== confirming.get(id)) continue;
+          const title = titles.get(id);
+          if (title === savedTitles.get(id)) continue;
+          if (title === undefined) savedTitles.delete(id);
+          else savedTitles.set(id, title);
+          schedule();
+        }
+      }
+    } catch (error) {
+      if (!disposed) checkConnectionError(error, { background: true });
+    } finally {
+      titleLookupInFlight = false;
+    }
   }
 
   function checkCreatingRows() {
-    if (disposed || creationTimer !== undefined) return;
+    if (disposed || connectionLost || lookupInFlight || creationTimer !== undefined) return;
     const pending = new Set([...rows.values()]
       .filter(({ id, clientThreadID }) => id === null && !resolvedThreads.has(clientThreadID))
       .map(({ clientThreadID }) => clientThreadID));
     if (!pending.size) return;
+    lookupInFlight = true;
+    void resolveCreatingRows(pending);
+  }
+
+  async function resolveCreatingRows(pending) {
     // The native row may keep its original client key and title after saving.
-    creationTimer = setTimeout(async () => {
-      try {
-        const matches = await context.rpc.call(
-          "acceptance.resolve", { clientThreadIDs: [...pending].slice(0, 64) },
-          { signal: context.signal, timeoutMs: 3000 },
-        );
-        if (disposed || !Array.isArray(matches)) return;
-        for (const match of matches) {
-          if (!pending.has(match?.clientThreadID) || typeof match.threadID !== "string" ||
-              !threadIDPattern.test(match.threadID)) continue;
-          resolvedThreads.set(match.clientThreadID, match.threadID);
-          schedule();
-        }
-      } catch {
-        // The service or saved mapping may still be starting.
-      } finally {
-        creationTimer = undefined;
-        checkCreatingRows();
+    try {
+      const matches = await context.rpc.call(
+        "acceptance.resolve", { clientThreadIDs: [...pending].slice(0, 64) },
+        { signal: context.signal, timeoutMs: 3000 },
+      );
+      backgroundTimeouts = 0;
+      if (disposed || !Array.isArray(matches)) return;
+      for (const match of matches) {
+        if (!pending.has(match?.clientThreadID) || typeof match.threadID !== "string" ||
+            !threadIDPattern.test(match.threadID)) continue;
+        resolvedThreads.set(match.clientThreadID, match.threadID);
+        schedule();
       }
-    }, 300);
+    } catch (error) {
+      if (!disposed) checkConnectionError(error, { background: true });
+    } finally {
+      lookupInFlight = false;
+      if (!disposed && !connectionLost) {
+        creationTimer = setTimeout(() => {
+          creationTimer = undefined;
+          checkCreatingRows();
+        }, 300);
+      }
+    }
   }
 
   function schedule() {
-    if (!disposed && frame === null) frame = requestAnimationFrame(scan);
+    if (disposed || scanScheduled) return;
+    scanScheduled = true;
+    if (document.visibilityState === "hidden") queueMicrotask(scan);
+    else frame = requestAnimationFrame(scan);
+  }
+
+  function onVisibilityChange() {
+    // A queued animation frame may never run after the window becomes hidden.
+    if (document.visibilityState !== "hidden" || frame === null) return;
+    cancelAnimationFrame(frame);
+    frame = null;
+    queueMicrotask(scan);
   }
 
   function announce(text) {
     feedback.textContent = text;
   }
 
+  function checkConnectionError(error, { background = false } = {}) {
+    // Orbit 0.5.4 reports these failures when the renderer cannot reach its service.
+    if (background && error?.message === "RPC timed out" && ++backgroundTimeouts < 3) {
+      return "unavailable";
+    }
+    if (error?.message === "RPC timed out" || error?.message === "Plugin service is unavailable") {
+      connectionLost = true;
+      schedule();
+      return "reconnecting";
+    }
+    return "unavailable";
+  }
+
   function reflectSavedTitle(id, before, after, sidebarBefore = before) {
+    if (savedTitles.has(id)) savedTitles.set(id, after);
     const previous = confirming.get(id);
     const sameSave = previous?.after === after;
     const stale = new Set(sameSave || previous?.after === before ? previous.stale : []);
@@ -527,6 +617,12 @@ export function activate(context) {
     const target = rowTarget(row, resolvedThreads);
     if (disposed || !id || !target || target.id !== id || busy.has(id)) return;
     const language = languageFor(preferences);
+    if (connectionLost) {
+      failures.set(id, "reconnecting");
+      announce(errorMessage("reconnecting", language));
+      schedule();
+      return;
+    }
     const before = liveTitle(target);
     const accepted = !parseTitle(before).accepted;
     busy.add(id);
@@ -535,10 +631,11 @@ export function activate(context) {
 
     try {
       const result = await context.rpc.call(
-        "acceptance.set", { threadID: id, accepted, language },
+        "acceptance.set", { threadID: id, accepted, language, fallbackTitle: target.raw },
         { signal: context.signal, timeoutMs: 11_000 },
       );
       if (disposed) return;
+      backgroundTimeouts = 0;
       if (result?.ok && result.accepted === accepted && typeof result.title === "string") {
         const savedBefore = typeof result.before === "string" ? result.before : target.raw;
         reflectSavedTitle(id, savedBefore, result.title, target.raw);
@@ -548,10 +645,11 @@ export function activate(context) {
         failures.set(id, reason);
         announce(errorMessage(reason, language));
       }
-    } catch {
+    } catch (error) {
       if (!disposed) {
-        failures.set(id, "unavailable");
-        announce(errorMessage("unavailable", language));
+        const reason = checkConnectionError(error);
+        failures.set(id, reason);
+        announce(errorMessage(reason, language));
       }
     } finally {
       busy.delete(id);
@@ -591,17 +689,21 @@ export function activate(context) {
     attributeFilter: [rowID, rowKind, rowHost, rowTitle, "data-app-action-sidebar-thread-row", "data-sidebar-navigation-root", "data-thread-title", "lang"],
   });
   scan();
+  const titlePoll = setInterval(refreshSavedTitles, 5000);
 
   function dispose() {
     if (disposed) return;
     disposed = true;
     observer.disconnect();
     document.defaultView.removeEventListener("storage", onStorage);
+    document.defaultView.removeEventListener("focus", refreshSavedTitles);
     document.removeEventListener("pointerdown", closeSettings, true);
+    document.removeEventListener("visibilitychange", onVisibilityChange);
     settings?.element.remove();
     unsubscribe?.();
     if (frame !== null) cancelAnimationFrame(frame);
     clearTimeout(creationTimer);
+    clearInterval(titlePoll);
     for (const timer of expires.values()) clearTimeout(timer);
     for (const [row, entry] of rows) remove(row, entry);
     style.remove();
@@ -611,6 +713,8 @@ export function activate(context) {
   context.onDispose(dispose);
   return {
     dispose,
+    // Orbit replaces an inactive renderer with a fresh service connection.
+    isActive: () => !disposed && !connectionLost,
     status: () => ({
       switches: rows.size,
       waitingForThreadID: [...rows.values()].filter(({ id }) => id === null).length,

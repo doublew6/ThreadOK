@@ -40,6 +40,10 @@ The script reuses an existing Orbit 0.5.4 installation or installs it for your a
 
 If the badges are missing, open ChatGPT from **ThreadOK Launcher** and check Orbit with `npm exec --yes --package=@c0sc0s/orbit@0.5.4 -- orbit status`. For a new chat, the badge becomes clickable once Codex has saved the conversation. If a rename returns **Retry**, wait for the title to finish saving and try again.
 
+### Restore labels automatically when Codex launches
+
+After installing the launcher, run `bash scripts/auto-reopen.sh enable` from the repository to restore labels after updates. Run `bash scripts/auto-reopen.sh always` to restore labels after manual restarts of the same build too. When you open Codex from its icon, the window briefly closes and opens again with ThreadOK. macOS starts the monitor at login. Use `bash scripts/auto-reopen.sh disable` to turn this off.
+
 ### Install with a coding agent
 
 Open the cloned repository in your agent and paste:

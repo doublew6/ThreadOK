@@ -10,6 +10,12 @@ let package = Package(
     targets: [
         .target(name: "AcceptanceCore"),
         .executableTarget(name: "CodexAcceptance", dependencies: ["AcceptanceCore"]),
-        .testTarget(name: "AcceptanceCoreTests", dependencies: ["AcceptanceCore"])
+        .executableTarget(
+            name: "OrbitLauncher",
+            path: "packaging",
+            exclude: ["Acceptance.png", "Info.plist", "OrbitLauncher.plist"]
+        ),
+        .testTarget(name: "AcceptanceCoreTests", dependencies: ["AcceptanceCore"]),
+        .testTarget(name: "OrbitLauncherTests", dependencies: ["OrbitLauncher"])
     ]
 )
