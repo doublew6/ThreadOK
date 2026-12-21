@@ -42,7 +42,7 @@ If the badges are missing, open ChatGPT from **ThreadOK Launcher** and check Orb
 
 ### Restore labels automatically when Codex launches
 
-After installing the launcher, run `bash scripts/auto-reopen.sh enable` from the repository to restore labels after updates. Run `bash scripts/auto-reopen.sh always` to restore labels after manual restarts of the same build too. When you open Codex from its icon, the window briefly closes and opens again with ThreadOK. macOS starts the monitor at login. Use `bash scripts/auto-reopen.sh disable` to turn this off.
+After installing the launcher, run `bash scripts/auto-reopen.sh enable` from the repository to restore labels after updates. Run `bash scripts/auto-reopen.sh always` to restore labels after manual restarts of the same build too. When you open Codex from its icon, the window briefly closes and opens again with ThreadOK. macOS starts the monitor automatically at login, including after a computer restart. In `always` mode, the monitor also checks for Codex windows restored before it started, allowing up to five minutes for the delayed startup after a reboot. Use `bash scripts/auto-reopen.sh disable` to turn this off.
 
 ### Install with a coding agent
 

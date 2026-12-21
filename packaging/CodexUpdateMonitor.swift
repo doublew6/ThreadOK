@@ -32,13 +32,24 @@ enum CodexLaunchAction: Equatable {
 
     static func decide(
         previous: CodexBuild?, launched: CodexBuild, launchAge: TimeInterval, usesThreadOK: Bool,
-        reopenEveryLaunch: Bool = false
+        reopenEveryLaunch: Bool = false, recoveringAfterBoot: Bool = false
     ) -> Self {
-        guard (0...20).contains(launchAge) else { return .ignore }
+        let maximumLaunchAge: TimeInterval = reopenEveryLaunch && recoveringAfterBoot ? 300 : 20
+        guard (0...maximumLaunchAge).contains(launchAge) else { return .ignore }
         if reopenEveryLaunch && !usesThreadOK { return .reopen }
         guard previous != launched else { return .ignore }
         guard let previous, launched.isNewer(than: previous), !usesThreadOK else { return .remember }
         return .reopen
+    }
+}
+
+struct CodexBootRecovery {
+    static func shouldRecover(previousSession: String?, currentSession: String?, uptime: TimeInterval) -> Bool {
+        // A new boot can precede GUI login by hours. Use uptime only when a boot session is unavailable.
+        if let previousSession, let currentSession {
+            return previousSession != currentSession
+        }
+        return (0...600).contains(uptime)
     }
 }
 
@@ -76,6 +87,7 @@ final class CodexUpdateMonitor {
     private let log = Logger(subsystem: "app.codexacceptance.launcher", category: "update-monitor")
     private let preferences = UserDefaults(suiteName: "app.codexacceptance.update-monitor")
     private let buildKey = "lastObservedCodexBuild"
+    private let bootSessionKey = "lastObservedBootSession"
     private let workspace = NSWorkspace.shared
     private let reopenEveryLaunch: Bool
     private let reopen: (NSRunningApplication) async throws -> Void
@@ -107,9 +119,24 @@ final class CodexUpdateMonitor {
         }
         Task { await watchOrbitConnection() }
         // Codex may already have started while macOS was loading login agents.
+        let recoveringAfterBoot = reopenEveryLaunch && beginBootRecovery()
         for app in NSRunningApplication.runningApplications(withBundleIdentifier: chatGPTBundleID) {
-            Task { @MainActor in await self.didLaunch(app) }
+            Task { @MainActor in await self.didLaunch(app, recoveringAfterBoot: recoveringAfterBoot) }
         }
+    }
+
+    private func beginBootRecovery() -> Bool {
+        let result = try? run(URL(fileURLWithPath: "/usr/sbin/sysctl"), ["-n", "kern.bootsessionuuid"])
+        let output = result?.output.trimmingCharacters(in: .whitespacesAndNewlines)
+        let currentSession = result?.status == 0 && output?.isEmpty == false ? output : nil
+        let previousSession = preferences?.string(forKey: bootSessionKey)
+        if let currentSession {
+            preferences?.set(currentSession, forKey: bootSessionKey)
+        }
+        return CodexBootRecovery.shouldRecover(
+            previousSession: previousSession, currentSession: currentSession,
+            uptime: ProcessInfo.processInfo.systemUptime
+        )
     }
 
     private func watchOrbitConnection() async {
@@ -150,7 +177,7 @@ final class CodexUpdateMonitor {
         preferences?.set(data, forKey: buildKey)
     }
 
-    private func didLaunch(_ app: NSRunningApplication) async {
+    private func didLaunch(_ app: NSRunningApplication, recoveringAfterBoot: Bool = false) async {
         guard !reopening, !app.isTerminated, app.bundleIdentifier == chatGPTBundleID,
               let url = app.bundleURL?.standardizedFileURL, url == installedCodexURL(),
               let launched = CodexBuild(contentsOf: url),
@@ -159,7 +186,7 @@ final class CodexUpdateMonitor {
         let action = CodexLaunchAction.decide(
             previous: previous, launched: launched,
             launchAge: launchAge, usesThreadOK: launchedWithThreadOK(app.processIdentifier),
-            reopenEveryLaunch: reopenEveryLaunch
+            reopenEveryLaunch: reopenEveryLaunch, recoveringAfterBoot: recoveringAfterBoot
         )
         guard action != .ignore else { return }
         if previous != launched { remember(launched) }

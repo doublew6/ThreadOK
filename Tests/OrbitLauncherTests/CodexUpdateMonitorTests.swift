@@ -35,6 +35,21 @@ final class CodexUpdateMonitorTests: XCTestCase {
         XCTAssertEqual(action(previous: updated, launched: updated, launchAge: 60, reopenEveryLaunch: true), .ignore)
     }
 
+    func testBootRecoveryRecognizesNewSessionEvenAfterDelayedLogin() {
+        XCTAssertTrue(CodexBootRecovery.shouldRecover(previousSession: "previous", currentSession: "current", uptime: 7200))
+        XCTAssertFalse(CodexBootRecovery.shouldRecover(previousSession: "current", currentSession: "current", uptime: 120))
+        XCTAssertTrue(CodexBootRecovery.shouldRecover(previousSession: nil, currentSession: "current", uptime: 240))
+        XCTAssertFalse(CodexBootRecovery.shouldRecover(previousSession: nil, currentSession: "current", uptime: 7200))
+    }
+
+    func testStartupRecoveryIncludesCodexRestoredBeforeTheLoginAgent() {
+        XCTAssertEqual(action(previous: updated, launched: updated, launchAge: 120, reopenEveryLaunch: true, recoveringAfterBoot: true), .reopen)
+        XCTAssertEqual(action(previous: previous, launched: updated, launchAge: 120, usesThreadOK: true, reopenEveryLaunch: true, recoveringAfterBoot: true), .remember)
+        XCTAssertEqual(action(previous: updated, launched: updated, launchAge: 301, reopenEveryLaunch: true, recoveringAfterBoot: true), .ignore)
+        XCTAssertEqual(action(previous: previous, launched: updated, launchAge: 120, recoveringAfterBoot: true), .ignore)
+        XCTAssertEqual(action(previous: updated, launched: updated, launchAge: 120, reopenEveryLaunch: true), .ignore)
+    }
+
     func testAutomaticReopenIgnoresDuplicateEventsAndBacksOffAfterFailure() {
         var gate = CodexReopenGate()
         XCTAssertTrue(gate.begin(pid: 42, now: 10))
@@ -47,11 +62,11 @@ final class CodexUpdateMonitorTests: XCTestCase {
 
     private func action(
         previous: CodexBuild?, launched: CodexBuild, launchAge: TimeInterval = 2, usesThreadOK: Bool = false,
-        reopenEveryLaunch: Bool = false
+        reopenEveryLaunch: Bool = false, recoveringAfterBoot: Bool = false
     ) -> CodexLaunchAction {
         CodexLaunchAction.decide(
             previous: previous, launched: launched, launchAge: launchAge, usesThreadOK: usesThreadOK,
-            reopenEveryLaunch: reopenEveryLaunch
+            reopenEveryLaunch: reopenEveryLaunch, recoveringAfterBoot: recoveringAfterBoot
         )
     }
 }

@@ -42,7 +42,7 @@ bash scripts/install.sh
 
 ### 启动后自动恢复标签
 
-安装启动器后，可在仓库里运行 `bash scripts/auto-reopen.sh enable`，让 Codex 更新后的首次启动自动接回 ThreadOK。希望手动重启同一版本也恢复标签时，运行 `bash scripts/auto-reopen.sh always`。从 Codex 图标打开时，窗口会短暂关闭，再带着标签自动打开。macOS 会在登录时启动监听器。运行 `bash scripts/auto-reopen.sh disable` 可关闭。
+安装启动器后，可在仓库里运行 `bash scripts/auto-reopen.sh enable`，让 Codex 更新后的首次启动自动接回 ThreadOK。希望手动重启同一版本也恢复标签时，运行 `bash scripts/auto-reopen.sh always`。从 Codex 图标打开时，窗口会短暂关闭，再带着标签自动打开。macOS 会在登录时自动启动监听器，包括电脑重启后的首次登录。`always` 模式还会补查电脑重启后先于监听器打开的 Codex，允许最多五分钟的启动间隔。运行 `bash scripts/auto-reopen.sh disable` 可关闭。
 
 ### 交给 AI 帮你安装
 

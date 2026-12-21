@@ -16,8 +16,8 @@ case "$mode" in
     minimum_version=0.1.2
     if [[ "$mode" == always ]]; then
       watch=--watch-launches
-      minimum_build=5
-      minimum_version=0.1.4
+      minimum_build=6
+      minimum_version=0.1.5
     fi
     version=$(/usr/bin/plutil -extract CFBundleVersion raw "$app/Contents/Info.plist" 2>/dev/null || true)
     if [[ ! -x "$launcher" || ! "$version" =~ ^[0-9]+$ || "$version" -lt "$minimum_build" ]]; then
@@ -37,6 +37,7 @@ case "$mode" in
     /usr/bin/plutil -insert KeepAlive -bool true "$temp"
     /usr/bin/plutil -insert LimitLoadToSessionType -string Aqua "$temp"
     /usr/bin/plutil -lint -s "$temp"
+    /bin/launchctl enable "$service"
     if /bin/launchctl print "$service" >/dev/null 2>&1; then
       if cmp -s "$temp" "$agent"; then
         /bin/launchctl kickstart -k "$service"
